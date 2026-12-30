@@ -27,7 +27,7 @@ function App() {
   const grid = useRef<HTMLDivElement>(null);
   const scrolled = useRef(0);
   const key = useRef(0);
-  /** The open note as lessons are kept under: its path, or a stand-in until it has one. */
+  /** The open note as chats are kept under: its path, or a stand-in until it has one. */
   const open = useRef("");
   const moving = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -196,7 +196,7 @@ function App() {
                   {sure ? "move to trash?" : "delete"}
                 </button>
                 <button className={learning ? "on" : undefined} title="cmd+L" onMouseDown={(e) => e.preventDefault()} onClick={() => setLearning((on) => !on)}>
-                  learn
+                  chat
                 </button>
               </span>
             </>
@@ -217,8 +217,11 @@ function App() {
             id={[path ?? `new ${place.key}`, ...place.also].join("\n")}
             now={() => page.current!.now()}
             notes={notes}
-            linked={[...new Set([...around.to, ...around.from])]}
             also={place.also}
+            onFollow={(inside) => {
+              const [target, heading] = inside.split("|")[0]!.split("#");
+              follow(target!.trim(), heading?.trim() || null);
+            }}
             onClose={() => setLearning(false)}
             onKeep={async (text) => {
               const from = await page.current!.flush();
@@ -237,7 +240,7 @@ function App() {
           <button className={place.at === "map" ? "on" : undefined} onClick={() => void go(() => ({ at: "map" }))}>map</button>
           <span className="end">
             {said ? <span className="dim" title={said}>{said}</span> : null}
-            {picked.length ? <button onClick={() => void openNote(picked[0]!, null, picked.slice(1), true)}>learn from {picked.length === 1 ? "this" : "these"}</button> : null}
+            {picked.length ? <button onClick={() => void openNote(picked[0]!, null, picked.slice(1), true)}>chat about {picked.length === 1 ? "this" : "these"}</button> : null}
             {place.at === "grid" ? (
               <input
                 ref={find}

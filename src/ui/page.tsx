@@ -346,7 +346,7 @@ export function Page(p: {
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = dragging.current;
-    if (!d) return;
+    if (!d || !(e.buttons & 1)) return; // a move without the button held is not part of the drawing
     if (d.kind === "draw") {
       for (const c of e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent]) {
         const q = at({ clientX: c.clientX, clientY: c.clientY } as PointerEvent);

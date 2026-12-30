@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import markedKatex from "marked-katex-extension";
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { TutorPart } from "../core/api.ts";
 import { nameOf, type Note } from "../core/note.ts";
 import { pictures } from "./picture.ts";
@@ -9,9 +9,24 @@ import { pictures } from "./picture.ts";
 type Turn = { who: "you" | "tutor"; text: string };
 
 const md = new Marked({ gfm: true, breaks: true }, markedKatex({ throwOnError: false, nonStandard: true }));
+const safe = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+md.use({
+  extensions: [
+    {
+      name: "note",
+      level: "inline",
+      start: (src) => src.indexOf("[["),
+      tokenizer: (src) => {
+        const m = /^\[\[([^[\]\n]+)\]\]/.exec(src);
+        return m ? { type: "note", raw: m[0], to: m[1]! } : undefined;
+      },
+      renderer: (t) => `<a data-note="${safe(t.to as string)}">${safe((t.to as string).split("|").pop()!)}</a>`,
+    },
+  ],
+});
 const html = (text: string) => DOMPurify.sanitize(md.parse(text, { async: false }));
 
-/** A note as the tutor gets it: its words, the words in its boxes, and a picture if anything is drawn or photographed. */
+/** A note as the chat gets it: its words, the words in its boxes, and a picture if anything is drawn or photographed. */
 async function parts(note: Note): Promise<TutorPart[]> {
   const boxes = note.items.flatMap((i) => (i.text?.trim() ? [`- ${i.text.trim()} (beside the line: "${i.lineText.trim()}")`] : []));
   const seen = await pictures(note);
@@ -27,18 +42,18 @@ async function parts(note: Note): Promise<TutorPart[]> {
 
 type Lesson = {
   chat: string;
-  /** Whether a tutor that remembers the lesson is running. If not, the next message brings the notes and what was said. */
+  /** Whether a process that remembers the chat is running. If not, the next message brings the note and what was said. */
   live: boolean;
   turns: Turn[];
   busy: boolean;
   problem: string;
-  reading: string[];
-  waiting: string[];
+  /** Notes it has been given, as they were then. */
+  given: Map<string, string>;
   kept: number[];
   words: string;
 };
 
-/** Lessons by the note they are about (and any learnt with it), until ripefruit quits. The last one used is at the end. */
+/** Chats by the note they were started on (and any picked with it), until ripefruit quits. The last one used is at the end. */
 const lessons = new Map<string, Lesson>();
 const RUNNING = 3;
 let version = 0;
@@ -56,6 +71,7 @@ const about = (id: string, note: string) => id === note || id.startsWith(`${note
 
 function end(l: Lesson) {
   l.live = false;
+  l.given.clear();
   void window.fruit.tutorEnd(l.chat);
 }
 export function dropLessons(note: string) {
@@ -68,7 +84,6 @@ export function dropLessons(note: string) {
 export function moveLessons(from: string, to: string) {
   for (const [id, l] of [...lessons]) {
     if (!about(id, from)) continue;
-    l.reading = l.reading.map((p) => (p === from ? to : p));
     lessons.delete(id);
     lessons.set(to + id.slice(from.length), l);
   }
@@ -98,54 +113,41 @@ function failed(l: Lesson, problem: string) {
   put(l, { busy: false, problem, turns, words });
 }
 
-async function say(id: string, l: Lesson, text: string, shown: string, notes: Note[], all: Note[]) {
+async function say(l: Lesson, text: string, selected: string, notes: Note[]) {
   const before = l.turns;
-  put(l, { busy: true, problem: "", words: shown ? "" : l.words, waiting: [], turns: [...before, ...(shown ? [{ who: "you" as const, text: shown }] : []), { who: "tutor", text: "" }] });
+  put(l, { busy: true, problem: "", words: "", turns: [...before, { who: "you", text }, { who: "tutor", text: "" }] });
   try {
-    const again = l.live ? [] : all.filter((n) => l.reading.includes(n.path) && !notes.some((o) => o.path === n.path));
-    const said = l.live || !before.length ? "" : `This lesson is already under way. So far:\n\n${before.map((t) => `${t.who === "you" ? "Me" : "You"}: ${t.text}`).join("\n\n")}\n\nGo on from there. My next message:\n\n`;
-    const sent = (await Promise.all([...again, ...notes].map(parts))).flat();
+    const said = l.live || !before.length ? "" : `We were already talking. So far:\n\n${before.map((t) => `${t.who === "you" ? "Me" : "You"}: ${t.text}`).join("\n\n")}\n\nMy next message:\n\n`;
+    const as = (n: Note) => JSON.stringify([nameOf(n.path), n.body, n.items]);
+    const fresh = notes.filter((n) => l.given.get(n.path) !== as(n));
+    const sent = (await Promise.all(fresh.map(parts))).flat();
     l.live = true;
-    lessons.delete(id);
-    lessons.set(id, l);
-    await window.fruit.tutorSay(l.chat, [...sent, { type: "text", text: said + text }]);
-    put(l, { reading: [...new Set([...l.reading, ...notes.map((n) => n.path)])] });
+    for (const n of fresh) l.given.set(n.path, as(n));
+    const about = selected.trim() ? `(I have this selected in the open note: "${selected.trim()}")\n\n` : "";
+    await window.fruit.tutorSay(l.chat, [...sent, { type: "text", text: said + about + text }]);
     for (const old of [...lessons.values()].filter((o) => o.live && !o.busy).slice(0, -RUNNING)) end(old);
   } catch (e) {
     failed(l, (e as Error).message);
   }
 }
 
-/** The tutor beside a page. A lesson starts the first time it is opened there, and is still there when it is opened again. */
-export function Learn(p: { id: string; now: () => { note: Note; selected: string }; notes: Note[]; linked: string[]; also: string[]; onKeep: (text: string) => Promise<void>; onClose: () => void }) {
+const blank = (): Lesson => ({ chat: crypto.randomUUID(), live: false, turns: [], busy: false, problem: "", given: new Map(), kept: [], words: "" });
+
+/** The chat beside a page. It says nothing until spoken to, and is still there when it is opened again. */
+export function Learn(p: { id: string; now: () => { note: Note; selected: string }; notes: Note[]; also: string[]; onFollow: (inside: string) => void; onKeep: (text: string) => Promise<void>; onClose: () => void }) {
   useSyncExternalStore(watch, () => version);
   const list = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const latest = useRef(p);
-  useEffect(() => {
-    latest.current = p;
-  });
 
-  const begin = useCallback((id: string) => {
-    const { now, also, notes } = latest.current;
-    const { note, selected } = now();
-    const l: Lesson = { chat: crypto.randomUUID(), live: false, turns: [], busy: true, problem: "", reading: [], waiting: [], kept: [], words: "" };
-    lessons.set(id, l);
-    void say(
-      id,
-      l,
-      selected.trim() ? `Teach me from my notes. Start with this part, which I selected in "${nameOf(note.path)}":\n\n${selected}` : `Teach me from my notes.`,
-      "",
-      [note, ...notes.filter((n) => also.includes(n.path))],
-      notes,
-    );
-  }, []);
   useEffect(() => {
-    if (!lessons.has(p.id)) begin(p.id);
-  }, [begin, p.id]);
+    if (!lessons.has(p.id)) {
+      lessons.set(p.id, blank());
+      put(lessons.get(p.id)!, {});
+    }
+  }, [p.id]);
 
   const lesson = lessons.get(p.id);
-  const { turns = [], busy = true, problem = "", reading = [], waiting = [], kept = [], words = "" } = lesson ?? {};
+  const { turns = [], busy = false, problem = "", kept = [], words = "" } = lesson ?? {};
 
   // Follows the answer down, unless you have scrolled up to read.
   useEffect(() => {
@@ -153,43 +155,39 @@ export function Learn(p: { id: string; now: () => { note: Note; selected: string
     if (following.current) el.scrollTop = el.scrollHeight;
   }, [turns, problem, busy]);
 
-  const offers = p.linked.filter((l) => !reading.includes(l));
-
   const send = () => {
     const text = words.trim();
     if (!text || busy || !lesson) return;
     following.current = true;
-    void say(p.id, lesson, text, text, p.notes.filter((n) => waiting.includes(n.path)), p.notes);
+    lessons.delete(p.id);
+    lessons.set(p.id, lesson);
+    const { note, selected } = p.now();
+    void say(lesson, text, selected, [note, ...p.notes.filter((n) => p.also.includes(n.path))]);
   };
 
   return (
     <aside className="learn">
       <div className="learn-top">
-        <span className="dim">reading: {reading.map(nameOf).join(", ") || "…"}</span>
+        <span className="dim">{p.also.length ? `chat: ${p.id.split("\n").map(nameOf).join(", ")}` : "chat"}</span>
         <button
-          title="ends this lesson and begins a new one from the note as it is now"
+          title="clears this chat"
           onClick={() => {
             if (lesson) end(lesson);
-            begin(p.id);
+            lessons.set(p.id, blank());
+            put(lessons.get(p.id)!, {});
           }}
         >
-          start over
+          new chat
         </button>
-        <button title="the lesson stays here until you quit" onClick={p.onClose}>close</button>
+        <button title="the chat stays here until you quit" onClick={p.onClose}>close</button>
       </div>
-      {offers.length ? (
-        <div className="learn-add">
-          <span className="dim">add:</span>
-          {offers.map((l) => (
-            <button key={l} className={waiting.includes(l) ? "on" : undefined} title="sent with your next message" onClick={() => lesson && put(lesson, { waiting: waiting.includes(l) ? waiting.filter((o) => o !== l) : [...waiting, l] })}>
-              {nameOf(l)}
-            </button>
-          ))}
-        </div>
-      ) : null}
       <div
         className="turns"
         ref={list}
+        onClick={(e) => {
+          const to = (e.target as HTMLElement).closest<HTMLElement>("[data-note]")?.dataset.note;
+          if (to) p.onFollow(to);
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
@@ -218,7 +216,8 @@ export function Learn(p: { id: string; now: () => { note: Note; selected: string
       </div>
       <textarea
         value={words}
-        placeholder="ask or answer"
+        placeholder="ask about your notes"
+        autoFocus
         rows={3}
         spellCheck
         onChange={(e) => lesson && put(lesson, { words: e.target.value })}

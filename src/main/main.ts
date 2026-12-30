@@ -58,7 +58,7 @@ function start() {
   });
   vault.watch(send);
 
-  const tutor = openTutor((e) => tell("tutor", e));
+  const tutor = openTutor(NOTES, (e) => tell("tutor", e));
   handle("tutorSay", (chat, parts) => tutor.say(chat, parts));
   handle("tutorEnd", (chat) => tutor.end(chat));
   app.on("will-quit", tutor.endAll);

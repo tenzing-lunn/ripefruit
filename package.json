@@ -1,8 +1,8 @@
 {
   "name": "ripefruit",
   "productName": "ripefruit",
-  "version": "0.2.0",
-  "description": "Notes you can type, link, draw on and learn from.",
+  "version": "0.3.0",
+  "description": "Notes you can type, link, draw on and talk about.",
   "author": "Tenzing Lunn",
   "private": true,
   "type": "module",
