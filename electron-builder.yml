@@ -1,0 +1,12 @@
+appId: com.tenzinglunn.ripefruit
+productName: ripefruit
+directories: { output: release, buildResources: build }
+files: [dist/**, package.json, "!node_modules/**"]
+mac:
+  target: [dir]
+  category: public.app-category.productivity
+  icon: build/icon.png
+  identity: "Tenzing Lunn (R598JFC7DK)"
+  hardenedRuntime: true
+  notarize: false
+electronLanguages: [en]
