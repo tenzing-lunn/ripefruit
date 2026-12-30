@@ -48,8 +48,8 @@ const Tile = memo(
     const drawn = note.items.length > 0 || note.body.split("\n").some((l) => PHOTO.test(l));
     return (
       <button className={`tile${picked ? " picked" : ""}`} data-path={note.path} onClick={(e) => onPick(note.path, e.shiftKey || e.metaKey)} onDoubleClick={(e) => e.shiftKey || e.metaKey || onOpen(note.path)}>
-        <span className="face">{drawn ? <Picture note={note} /> : <span className="words">{note.body.trim().slice(0, 500).split("\n").map(unmarked).join("\n")}</span>}</span>
         <span className="name">{nameOf(note.path)}</span>
+        <span className="face">{drawn ? <Picture note={note} /> : <span className="words">{note.body.trim().slice(0, 500).split("\n").map(unmarked).join("\n")}</span>}</span>
       </button>
     );
   },
@@ -171,8 +171,8 @@ export function Grid(p: {
     <div className="tiles" ref={box} onPointerDown={onDown}>
       {p.onNew ? (
         <button className="tile new" onClick={p.onNew} aria-label="new note">
-          <span className="face">+</span>
           <span className="name" />
+          <span className="face">+</span>
         </button>
       ) : null}
       {notes.map((n) => (

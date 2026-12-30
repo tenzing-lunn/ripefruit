@@ -48,7 +48,7 @@ input.row { background: var(--line); }
 .finding { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .find:focus { border-color: var(--dim); }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, 240px); justify-content: center; gap: 26px 22px; padding: 16px 24px 60px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, 240px); justify-content: center; gap: 32px 22px; padding: 16px 24px 60px; }
 .tile { display: block; text-align: left; content-visibility: auto; contain-intrinsic-size: 240px 208px; }
 .face { display: block; width: 240px; height: 180px; overflow: hidden; border: 1px solid var(--line); }
 .tile:hover .face { border-color: var(--ul); }
@@ -59,12 +59,12 @@ input.row { background: var(--line); }
 .tile:focus-visible .face { border-color: var(--dim); }
 .face canvas { display: block; width: 240px; height: 180px; margin: -1px; }
 .words { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; margin: 13px 13px 0; font-size: 13px; line-height: 19px; color: #c4c4c4; white-space: pre-wrap; overflow-wrap: anywhere; }
-.name { display: block; height: 26px; padding-top: 6px; overflow: hidden; text-overflow: ellipsis; }
+.name { display: block; height: 28px; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 22px; color: var(--fg); text-overflow: ellipsis; }
 .topic .face { padding: 12px 13px; }
 .topic .face span { display: block; overflow: hidden; font-size: 13px; line-height: 19px; color: #c4c4c4; text-overflow: ellipsis; white-space: nowrap; }
 .topic .face .dim { color: var(--dim); }
 .topic .name { color: var(--blue); }
-.topic .name .dim { color: var(--dim); }
+.topic .name .dim { color: var(--dim); font-weight: 400; }
 .none { align-self: center; padding-bottom: 28px; }
 .new .face { display: grid; place-items: center; font-size: 26px; }
 
