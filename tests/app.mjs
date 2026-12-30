@@ -144,7 +144,7 @@ await step("esc goes back; the note is named by its first line and saved", async
 });
 const ENT = () => fs.readdirSync(NOTES).find((n) => n.startsWith("Entropy"));
 await step("renaming a note changes the links to it", async () => {
-  await page.click(`[data-path="${ENT()}"]`);
+  await page.dblclick(`[data-path="${ENT()}"]`);
   await page.fill(".title", "Entropy");
   await page.keyboard.press("Enter");
   await wait(300);
@@ -161,18 +161,18 @@ await step("an empty new note is not kept", async () => {
   assert.equal(fs.readdirSync(NOTES).length, n);
 });
 await step("cmd+click follows a link, and a missing one makes a note", async () => {
-  await page.click('[data-path="Softmax.md"]');
+  await page.dblclick('[data-path="Softmax.md"]');
   await page.waitForSelector(".cm-wikilink");
   await page.click(".cm-wikilink", { modifiers: ["Meta"] });
   await page.waitForFunction(() => document.querySelector(".title").value === "Entropy");
   await wait(200);
   assert.equal(await page.locator(".from button").innerText(), "Softmax");
   await page.screenshot({ path: path.join(shots, "entropy.png") });
-  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+g");
 });
 await step("quitting saves, and reopening puts everything back", async () => {
   await page.waitForSelector(".tiles");
-  await page.click('[data-path="Entropy.md"]');
+  await page.dblclick('[data-path="Entropy.md"]');
   await page.waitForSelector(".box");
   assert.equal(Math.round(await boxTop()), Math.round(top));
   await page.keyboard.press("Meta+ArrowDown");
@@ -181,7 +181,7 @@ await step("quitting saves, and reopening puts everything back", async () => {
   await app.waitForEvent("close").catch(() => {});
   assert.match(body("Entropy.md"), /typed just before quitting/);
   ({ app, page } = await launch());
-  await page.click('[data-path="Entropy.md"]');
+  await page.dblclick('[data-path="Entropy.md"]');
   await page.waitForSelector(".box");
   assert.equal(Math.round(await boxTop()), Math.round(top));
   assert.match(await page.locator(".box-text").innerText(), /has to grow$/);
@@ -222,7 +222,7 @@ await step("drawing below the text leaves room to type under it", async () => {
   await page.keyboard.type("\nmore\nmore");
   await wait(100);
   assert.equal(Math.round((await boxTop()) - was), 52);
-  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+g");
   await page.waitForSelector(".tiles");
 });
 await step("a photo shows as a photo", async () => {
@@ -233,7 +233,7 @@ await step("a photo shows as a photo", async () => {
   await page.waitForSelector('[data-path="Photo note.md"]');
   await wait(500);
   await page.screenshot({ path: path.join(shots, "grid.png") });
-  await page.click('[data-path="Photo note.md"]');
+  await page.dblclick('[data-path="Photo note.md"]');
   await page.waitForFunction(() => document.querySelector(".photo img")?.naturalWidth === 600);
   await page.keyboard.press("Escape");
   await page.waitForSelector(".tiles");

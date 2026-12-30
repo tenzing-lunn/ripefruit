@@ -2,16 +2,26 @@ import { redo, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type Ref } from "react";
+import { flushSync } from "react-dom";
+import type { Moved } from "../core/api.ts";
 import { noteIndex, type NoteIndex } from "../core/links.ts";
 import { nameFromText, nameOf, type Item, type Note, type Pt } from "../core/note.ts";
 import { Box } from "./box.tsx";
 import { COLUMN, LINE, drawing, itemsOf, place, putItems, toSaved, topOf, type Placed } from "./drawing.ts";
+import { foldOver, openFolds, refold } from "./folds.ts";
+import { tooThin } from "./shape.ts";
 import { editorSetup, jumpTo, lookFor, notesChanged, wordsAt } from "./editor.ts";
 
 export type Tool = "select" | "type" | "shape" | "pen";
 const TOOLS: Tool[] = ["select", "type", "shape", "pen"];
 
+/** Where you were in a note: the cursor, and which words were at the top of the window, `off` pixels above it. */
+export type Spot = { anchor: number; head: number; top: number; off: number };
+
 export type PageHandle = {
+  spot(): Spot;
+  /** Saves, then lets `f` move notes about, this one maybe among them. */
+  around(f: () => Promise<Moved>): Promise<Moved>;
   /** Saves, gives an unnamed note its name, and returns where it is; null if there was nothing to keep. Throws if it could not be saved. */
   leave(): Promise<string | null>;
   flush(): Promise<string | null>;
@@ -32,13 +42,20 @@ export function Page(p: {
   /** null: a new note, not in the folder until something is in it. */
   note: Note | null;
   name?: string;
+  /** Where a new note goes. */
+  folder?: string;
   first?: string;
   heading: string | null;
+  /** Coming back to a note: where you were in it. */
+  spot?: Spot;
   notes: Note[];
   bar: ReactNode;
   below: ReactNode;
   handle: Ref<PageHandle>;
   onFollow: (target: string, heading: string | null) => void;
+  /** Topics used in any note, for finishing one being typed. */
+  topics: string[];
+  onTopic: (name: string) => void;
   onPath: (path: string) => void;
   onSay: (text: string) => void;
   /** Why the note is not saved; "" once it is. */
@@ -100,7 +117,7 @@ export function Page(p: {
         f.saved = edits;
         return;
       }
-      f.path = await window.fruit.create(titleNow.current || "Untitled", body, items);
+      f.path = await window.fruit.create(titleNow.current || "Untitled", body, items, props.current.folder);
       f.base = body;
     } else {
       const done = await window.fruit.save(f.path, f.base, body, items);
@@ -166,10 +183,10 @@ export function Page(p: {
         f.named = true;
         if (!f.path) return;
         const done = await window.fruit.rename(f.path, name);
-        f.path = done.path;
-        titleNow.current = nameOf(done.path);
+        f.path = done.moved[0]?.[1] ?? f.path;
+        titleNow.current = nameOf(f.path);
         setTitle(titleNow.current);
-        props.current.onPath(done.path);
+        props.current.onPath(f.path);
         if (done.failed.length) props.current.onSay(`links not changed in ${done.failed.map(nameOf).join(", ")}`);
         await reread();
       }),
@@ -179,6 +196,31 @@ export function Page(p: {
   useImperativeHandle(
     p.handle,
     () => ({
+      spot() {
+        const v = view.current!;
+        const { anchor, head } = v.state.selection.main;
+        const edge = host.current!.closest(".scroll")!.getBoundingClientRect().top;
+        const above = edge - v.documentTop;
+        // Above the text is the name: the top of the page.
+        if (above <= 0) return { anchor, head, top: -1, off: 0 };
+        const line = v.lineBlockAtHeight(above);
+        return { anchor, head, top: line.from, off: edge - (v.coordsAtPos(line.from)?.top ?? v.documentTop + line.top) };
+      },
+      around: (f) =>
+        inTurn(async () => {
+          await saveNow();
+          const done = await f();
+          const mine = file.current;
+          const to = done.moved.find(([from]) => from === mine.path)?.[1];
+          if (to) {
+            mine.named ||= nameOf(to) !== nameOf(mine.path!);
+            mine.path = to;
+            titleNow.current = nameOf(to);
+            setTitle(titleNow.current);
+          }
+          await reread();
+          return done;
+        }),
       flush,
       async leave() {
         await flush();
@@ -197,16 +239,17 @@ export function Page(p: {
         return { note: { path, body: state.doc.toString(), created: 0, items: toSaved(state) }, selected: state.sliceDoc(range.from, range.to) };
       },
       find() {
-        setFinding((f) => f ?? { words: "", n: 0 });
-        setTimeout(() => finder.current?.select());
+        // At once, or the first letters typed would go into the note.
+        flushSync(() => setFinding((f) => f ?? { words: "", n: 0 }));
+        finder.current?.select();
       },
       focus: () => view.current?.focus(),
     }),
-    [flush, rename],
+    [flush, inTurn, rename, reread, saveNow],
   );
 
   useEffect(() => {
-    const { note, first = "", heading } = props.current;
+    const { note, first = "", heading, spot } = props.current;
     const body = note?.body ?? first;
     const v = new EditorView({
       parent: host.current!,
@@ -220,6 +263,8 @@ export function Page(p: {
             index: () => index.current,
             bodyOf: (path) => props.current.notes.find((n) => n.path === path)?.body ?? "",
             follow: (target, h) => props.current.onFollow(target, h),
+            topics: () => props.current.topics,
+            openTopic: (name) => props.current.onTopic(name),
             done: () => props.current.onDone(),
             say: (text) => props.current.onSay(text),
           }),
@@ -232,10 +277,18 @@ export function Page(p: {
       }),
     });
     view.current = v;
+    refold(v, file.current.path);
     if (first) edited();
     v.requestMeasure({ read: () => {}, write: () => setReady(true) });
     if (heading) jumpTo(v, heading);
     else v.focus();
+    if (spot) {
+      const end = v.state.doc.length;
+      v.dispatch({
+        selection: { anchor: Math.min(spot.anchor, end), head: Math.min(spot.head, end) },
+        effects: spot.top < 0 ? [] : EditorView.scrollIntoView(Math.min(spot.top, end), { y: "start", yMargin: -spot.off }),
+      });
+    }
     const f = file.current;
     return () => {
       clearTimeout(f.timer);
@@ -296,6 +349,8 @@ export function Page(p: {
 
   const v = view.current;
   const items = v && ready ? itemsOf(v.state) : [];
+  /** Without those under a closed heading. */
+  const seen = v ? items.filter((i) => !foldOver(v.state, i.pos)) : [];
 
   // What is looked for, in the text and in the boxes, from the top of the page down.
   const words = finding?.words ?? "";
@@ -308,6 +363,8 @@ export function Page(p: {
   const shown = finding && found.length ? found[((finding.n % found.length) + found.length) % found.length]! : null;
   const [from, id] = [shown?.from ?? -1, shown?.id ?? ""];
   useEffect(() => {
+    const under = id ? itemsOf(view.current!.state).find((i) => i.id === id)?.pos : from;
+    if (under !== undefined && under >= 0) openFolds(view.current!, under);
     view.current?.dispatch({ effects: [lookFor.of({ words, now: from }), ...(from >= 0 ? [EditorView.scrollIntoView(from, { y: "center" })] : [])] });
     if (id) host.current?.parentElement?.querySelector(`.box[data-item="${id}"]`)?.scrollIntoView({ block: "center", inline: "nearest" });
   }, [words, from, id]);
@@ -394,6 +451,9 @@ export function Page(p: {
     if (Math.max(w, h) < 8) {
       item = { id, kind: "box", x, w: Math.max(COLUMN - x, 120), h: LINE, dy: 0, text: "" };
       top = y - LINE / 2;
+    } else if (tooThin(d.pts)) {
+      p.onSay("too thin to write in; for lines, use the pen");
+      return;
     } else {
       // Too small to write in: made bigger around its middle.
       const bw = Math.max(w, 80);
@@ -473,7 +533,7 @@ export function Page(p: {
             <div className="layer">
               <svg className="ink" aria-hidden>
                 {v
-                  ? items.map((i) => {
+                  ? seen.map((i) => {
                       if (i.kind !== "stroke") return null;
                       const d = drag?.kind === "move" && drag.id === i.id ? drag : null;
                       const points = i.pts!.map((q) => q.join(",")).join(" ");
@@ -487,7 +547,7 @@ export function Page(p: {
                   : null}
               </svg>
               {v
-                ? items.map((i) => {
+                ? seen.map((i) => {
                     if (i.kind === "stroke") return null;
                     const d = drag?.kind === "move" && drag.id === i.id ? drag : null;
                     const s = sized(i, drag);

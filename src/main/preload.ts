@@ -14,7 +14,7 @@ const on = (name: string) => (f: (value: unknown) => void) => {
 };
 
 const api = {
-  ...Object.fromEntries(["list", "open", "create", "save", "rename", "trash", "addPicture", "tutorSay", "tutorEnd", "phone", "phoneSignIn", "phoneSignOut"].map((n) => [n, ask(n)])),
+  ...Object.fromEntries(["list", "open", "create", "save", "rename", "move", "renameFolder", "makeFolder", "trash", "addPicture", "tutorSay", "tutorEnd", "phone", "phoneSignIn", "phoneSignOut"].map((n) => [n, ask(n)])),
   onNotes: on("notes"),
   onQuick: on("quick"),
   onTutor: on("tutor"),

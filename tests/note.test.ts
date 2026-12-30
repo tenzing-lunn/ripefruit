@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findMath, plain, unmarked } from "../src/core/note.ts";
+import { findMath, findTopics, plain, topicsOf, unmarked } from "../src/core/note.ts";
 
 const tex = (s: string) => findMath(s).map((m) => (m.display ? `D:${m.tex}` : m.tex));
 
@@ -23,4 +23,18 @@ test("errors are said in words", () => {
   assert.match(plain("EACCES: permission denied, open '/x/.y.tmp'"), /not letting ripefruit write/);
   assert.match(plain("fetch failed"), /could not be reached/);
   assert.equal(plain("That is not the password."), "That is not the password.");
+});
+test("topics are found, and what only looks like one is not", () => {
+  const names = (s: string) => findTopics(s).map((t) => t.name);
+  assert.deepEqual(names("#Entropy and #ml/diffusion, then #two-words."), ["Entropy", "ml/diffusion", "two-words"]);
+  assert.deepEqual(names("# Heading\n## Two\n#1 #2026 a#b [[Note#Part]] [[A #b]] https://a.b/#c"), []);
+  assert.deepEqual(names("`#a` $x #b$ \n```\n#c\n```\n#d"), ["d"]);
+  const s = "ab #cd";
+  assert.equal(s[findTopics(s)[0]!.at], "#");
+});
+test("notes are gathered by topic", () => {
+  const n = (path: string, body: string, text = "") => ({ path, body, created: 0, items: text ? [{ id: "a", kind: "box" as const, x: 0, w: 1, h: 1, dy: 0, line: 0, lineText: "", text }] : [] });
+  const { topics, without } = topicsOf([n("a", "#ml #ML/x"), n("b", "#art"), n("c", "none"), n("d", "", "in a circle #ml")]);
+  assert.deepEqual(topics.map((t) => [t.name, t.notes.map((o) => o.path)]), [["ml", ["a", "d"]], ["art", ["b"]]]);
+  assert.deepEqual(without.map((o) => o.path), ["c"]);
 });

@@ -54,7 +54,7 @@ try {
   assert.match(fs.readFileSync(path.join(NOTES, photo), "utf8"), /^!\[\[photos\/\d{13}-[0-9a-f]{8}\.jpg\]\]\n\n$/);
   console.log("ok   a text and a photo became notes:", files().join(", "), "- and what was sent before did not");
   await page.click("text=close");
-  await page.click(`[data-path="${photo}"]`);
+  await page.dblclick(`[data-path="${photo}"]`);
   await page.waitForFunction(() => document.querySelector(".photo img")?.naturalWidth > 0);
   await page.screenshot({ path: path.join(shots, "photo-note.png") });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});

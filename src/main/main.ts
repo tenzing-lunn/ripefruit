@@ -37,18 +37,22 @@ function start() {
 
   const handle = <K extends keyof Api>(name: K, f: (...args: Parameters<Api[K]>) => unknown) =>
     ipcMain.handle(name, (_e, ...args) => f(...(args as Parameters<Api[K]>)));
-  const send = () => tell("notes", vault.list());
+  const listing = () => ({ notes: vault.list(), folders: vault.folders() });
+  const send = () => tell("notes", listing());
   const then = <T>(value: T): T => {
     send();
     return value;
   };
-  handle("list", () => vault.list());
+  handle("list", listing);
   handle("open", (p) => vault.open(p));
-  handle("create", (name, body, items) => then(vault.create(name, body, items)));
+  handle("create", (name, body, items, folder) => then(vault.create(name, body, items, folder)));
   handle("save", (p, base, body, items) => then(vault.save(p, base, body, items)));
   handle("rename", (p, name) => then(vault.rename(p, name)));
+  handle("move", (p, into) => then(vault.move(p, into)));
+  handle("renameFolder", (p, name) => then(vault.renameFolder(p, name)));
+  handle("makeFolder", (into, name) => then(vault.makeFolder(into, name)));
   handle("trash", async (p) => {
-    vault.backUp(p);
+    for (const n of vault.notesAt(p)) vault.backUp(n);
     await shell.trashItem(vault.fullPath(p));
     send();
   });

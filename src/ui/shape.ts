@@ -70,3 +70,15 @@ export function fitShape(shape: Pt[], w: number, h: number, row: number) {
   right.push(`${rightWidth}px ${height}px`);
   return { spans, split, rightWidth, height, bottom, left: `polygon(${left.join(",")})`, right: `polygon(${right.join(",")})` };
 }
+
+/** A line, or as good as one: its ends join up around no room for words. A circle scores 0.08, a box ten times as long as wide 0.02. */
+export function tooThin(pts: Pt[]): boolean {
+  let area = 0;
+  let around = 0;
+  pts.forEach(([x, y], i) => {
+    const [a, b] = pts[(i + 1) % pts.length]!;
+    area += (x * b - a * y) / 2;
+    around += Math.hypot(a - x, b - y);
+  });
+  return Math.abs(area) < 0.015 * around * around;
+}

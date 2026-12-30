@@ -1,14 +1,14 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationNodeDatum } from "d3-force";
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomTransform } from "d3-zoom";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { noteIndex } from "../core/links.ts";
 import { linksTo, nameOf, type Note } from "../core/note.ts";
 
 type Dot = SimulationNodeDatum & { path: string; links: number };
 
 /** Every note as a dot, joined where one links to another. */
-export function NoteMap({ notes, onOpen }: { notes: Note[]; onOpen: (path: string) => void }) {
+export function NoteMap({ notes, onOpen, view }: { notes: Note[]; onOpen: (path: string) => void; /** How far in it was, for coming back. */ view: RefObject<ZoomTransform | null> }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const open = useRef(onOpen);
   useEffect(() => {
@@ -98,15 +98,15 @@ export function NoteMap({ notes, onOpen }: { notes: Note[]; onOpen: (path: strin
     };
     const z = zoom<HTMLCanvasElement, unknown>().scaleExtent([0.1, 4]).on("zoom", (e) => {
       // d3 zooms about the top left corner; the map is drawn from the middle.
-      const s = e.transform as ZoomTransform;
+      const s = (view.current = e.transform as ZoomTransform);
       t = zoomIdentity.translate(s.x + (el.clientWidth / 2) * (s.k - 1), s.y + (el.clientHeight / 2) * (s.k - 1)).scale(s.k);
       draw();
     });
     select(el).call(z);
-    // Opens with every note in sight.
+    // Opens with every note in sight, or as it was left.
     const far = Math.max(1 / 2.4, ...dots.map((d) => Math.max(Math.abs(d.x!) / (el.clientWidth / 2 - 110), Math.abs(d.y!) / (el.clientHeight / 2 - 60))));
     const k = 1 / far;
-    select(el).call(z.transform, zoomIdentity.translate((el.clientWidth / 2) * (1 - k), (el.clientHeight / 2) * (1 - k)).scale(k));
+    select(el).call(z.transform, view.current ?? zoomIdentity.translate((el.clientWidth / 2) * (1 - k), (el.clientHeight / 2) * (1 - k)).scale(k));
     el.addEventListener("mousemove", onMove);
     el.addEventListener("click", onClick);
     window.addEventListener("resize", draw);
@@ -116,6 +116,6 @@ export function NoteMap({ notes, onOpen }: { notes: Note[]; onOpen: (path: strin
       el.removeEventListener("click", onClick);
       window.removeEventListener("resize", draw);
     };
-  }, [notes]);
+  }, [notes, view]);
   return <canvas ref={ref} className="map" aria-label="map of your notes" />;
 }

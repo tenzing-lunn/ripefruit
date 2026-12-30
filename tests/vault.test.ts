@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { noteIndex } from "../src/core/links.ts";
+import { linkTarget, noteIndex, resolveLink } from "../src/core/links.ts";
 import { findLine, findLinks, nameFromText, relink, safeName, splitHead, withDrawingId, type SavedItem } from "../src/core/note.ts";
 import { openVault } from "../src/main/vault.ts";
 
@@ -91,7 +91,7 @@ test("renaming changes the links to a note, and nothing in code", () => {
   const { vault, get, put } = make();
   put("Old.md", "me [[Old#Top]]");
   put("sub/B.md", "see [[old|that]] and ![[Old]] and `[[Old]]`\n```\n[[Old]]\n```\n[[Other]]");
-  assert.deepEqual(vault.rename("Old.md", "New: name"), { path: "New name.md", failed: [] });
+  assert.deepEqual(vault.rename("Old.md", "New: name"), { moved: [["Old.md", "New name.md"]], failed: [] });
   assert.equal(get("New name.md"), "me [[New name#Top]]");
   assert.equal(get("sub/B.md"), "see [[New name|that]] and ![[Old]] and `[[Old]]`\n```\n[[Old]]\n```\n[[Other]]");
 });
@@ -100,14 +100,14 @@ test("renaming to a taken name adds a number; changing only capitals works", () 
   const { vault } = make();
   vault.create("A", "1");
   vault.create("B", "2");
-  assert.equal(vault.rename("B.md", "a").path, "a 2.md");
-  assert.equal(vault.rename("A.md", "a").path, "a.md");
+  assert.equal(vault.rename("B.md", "a").moved[0]![1], "a 2.md");
+  assert.equal(vault.rename("A.md", "a").moved[0]![1], "a.md");
 });
 
 test("a rename that takes over a shared name keeps other links pointing where they did", () => {
   const before = noteIndex(["x/N.md", "M.md", "S.md"]);
   const after = noteIndex(["x/N.md", "N.md", "S.md"]);
-  assert.equal(relink("[[N]] [[M]]", "S.md", before, after, "M.md", "N.md"), "[[x/N]] [[N]]");
+  assert.equal(relink("[[N]] [[M]]", "S.md", before, after, new Map([["M.md", "N.md"]])), "[[x/N]] [[N]]");
 });
 
 test("names", () => {
@@ -133,4 +133,45 @@ test("links", () => assert.deepEqual(findLinks("a [[b]] ![[c]]").map((l) => l.in
 test("a path cannot leave the folder", () => {
   const { vault } = make();
   assert.throws(() => vault.open("../x.md"));
+});
+
+test("moving a note or a folder keeps every link meaning the same note", () => {
+  const { vault, get, put, root } = make();
+  put("A.md", "[[B]] [[ml/B|two]] [[C#Part]] `[[ml/B]]`");
+  put("B.md", "top");
+  put("ml/B.md", "deep, see [[C]] and [[A]]");
+  put("ml/C.md", "[[B]]");
+  put("other/ml/x.md", "");
+  // What each link points at, by the words of the note it reaches.
+  const means = (p: string) => findLinks(get(p)).map((l) => get(resolveLink(linkTarget(l.inside), p, noteIndex(vault.list().map((n) => n.path)))!).slice(0, 4));
+  const [a, b, c] = [means("A.md"), means("ml/B.md"), means("ml/C.md")];
+  assert.deepEqual(vault.move("ml", "other").moved.sort(), [["ml/B.md", "other/ml 2/B.md"], ["ml/C.md", "other/ml 2/C.md"]]);
+  assert.deepEqual([means("A.md"), means("other/ml 2/B.md"), means("other/ml 2/C.md")].map((x) => x.length), [3, 2, 1]);
+  assert.equal(means("A.md")[1], a[1]);
+  assert.deepEqual(vault.renameFolder("other/ml 2", "Deep").failed, []);
+  assert.deepEqual(vault.move("other/Deep/B.md", "").moved, [["other/Deep/B.md", "B 2.md"]]);
+  assert.deepEqual(means("A.md").slice(0, 2), a.slice(0, 2));
+  assert.equal(means("B 2.md")[1], "[[B]]".slice(0, 4));
+  assert.equal(means("other/Deep/C.md")[0], c[0]);
+  assert.match(get("A.md"), /`\[\[ml\/B\]\]`$/);
+  assert.equal(b.length, 2);
+  assert.ok(!fs.existsSync(path.join(root, "ml")));
+});
+test("folders: made, listed, and not put where they cannot go", () => {
+  const { vault, put, root } = make();
+  assert.equal(vault.makeFolder("", "new folder"), "new folder");
+  assert.equal(vault.makeFolder("", "new folder"), "new folder 2");
+  assert.equal(vault.makeFolder("new folder", "in/side"), "new folder/in side");
+  fs.mkdirSync(path.join(root, "photos"));
+  fs.mkdirSync(path.join(root, ".hidden"));
+  assert.deepEqual(vault.folders().sort(), ["new folder", "new folder 2", "new folder/in side"]);
+  assert.throws(() => vault.move("new folder", "new folder/in side"), /inside itself/);
+  assert.throws(() => vault.move("photos", "new folder"), /photos/);
+  assert.throws(() => vault.move("new folder", "../x"), /outside/);
+  assert.throws(() => vault.makeFolder("..", "x"));
+  assert.equal(vault.renameFolder("new folder 2", "New Folder 2").failed.length, 0);
+  assert.ok(fs.readdirSync(root).includes("New Folder 2"));
+  put("new folder/n.md", "x");
+  assert.deepEqual(vault.notesAt("new folder"), ["new folder/n.md"]);
+  assert.equal(vault.create("n", "y", [], "new folder"), "new folder/n 2.md");
 });

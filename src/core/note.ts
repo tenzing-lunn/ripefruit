@@ -114,9 +114,9 @@ export function freePath(folder: string, name: string, taken: ReadonlySet<string
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 export const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
-/** Every [[link]] outside code, with where the words between the brackets start. Embeds (![[ ]]) are not links. */
-export function findLinks(body: string): { inside: string; at: number }[] {
-  const out: { inside: string; at: number }[] = [];
+/** The lines outside code blocks, where each starts, and whether a place in one is in `code`. */
+function proseLines(body: string): { line: string; at: number; inCode: (i: number) => boolean }[] {
+  const out: ReturnType<typeof proseLines> = [];
   let at = 0;
   let fence: string | null = null;
   for (const line of body.split("\n")) {
@@ -126,14 +126,58 @@ export function findLinks(body: string): { inside: string; at: number }[] {
     } else if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) fence = m[1]!;
     else {
       const code = [...line.matchAll(/(`+)(?!`)[^\n]*?[^`]\1(?!`)/g)].map((c) => [c.index, c.index + c[0].length] as const);
-      for (const l of line.matchAll(/(!?)\[\[([^[\]\n]+)\]\]/g)) {
-        if (l[1] || code.some(([a, b]) => l.index >= a && l.index < b)) continue;
-        out.push({ inside: l[2]!, at: at + l.index + 2 });
-      }
+      out.push({ line, at, inCode: (i) => code.some(([a, b]) => i >= a && i < b) });
     }
     at += line.length + 1;
   }
   return out;
+}
+
+/** "ml/deep" -> "deep". */
+export const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** Every [[link]] outside code, with where the words between the brackets start. Embeds (![[ ]]) are not links. */
+export function findLinks(body: string): { inside: string; at: number }[] {
+  const out: { inside: string; at: number }[] = [];
+  for (const { line, at, inCode } of proseLines(body))
+    for (const l of line.matchAll(/(!?)\[\[([^[\]\n]+)\]\]/g)) if (!l[1] && !inCode(l.index)) out.push({ inside: l[2]!, at: at + l.index + 2 });
+  return out;
+}
+
+/** Every #topic outside code, formulas and links, by Obsidian's rules: after a space, and not only digits. `at` is where the # is. */
+export function findTopics(body: string): { name: string; at: number }[] {
+  const out: { name: string; at: number }[] = [];
+  if (!body.includes("#")) return out;
+  const sums = findMath(body);
+  for (const { line, at, inCode } of proseLines(body)) {
+    const links = [...line.matchAll(/\[\[[^[\]\n]*\]\]/g)].map((l) => [l.index, l.index + l[0].length] as const);
+    for (const t of line.matchAll(/(?<=^|\s)#([\p{L}\p{M}\p{N}\p{Extended_Pictographic}_/-]+)/gu)) {
+      const i = at + t.index;
+      if (/^[\d/]+$/.test(t[1]!) || inCode(t.index) || links.some(([a, b]) => t.index >= a && t.index < b) || sums.some((m) => i >= m.from && i < m.to)) continue;
+      out.push({ name: t[1]!, at: i });
+    }
+  }
+  return out;
+}
+
+/** #ml/diffusion is about ml. */
+export const topicOf = (name: string) => name.split("/").find(Boolean) ?? name;
+
+export type Topic = { name: string; notes: Note[] };
+/** Every topic with its notes, the ones with most notes first. Words in circles count too. Capitals do not make another topic. */
+export function topicsOf(notes: Note[]): { topics: Topic[]; without: Note[] } {
+  const by = new Map<string, Topic>();
+  const without: Note[] = [];
+  for (const n of notes) {
+    const names = [n.body, ...n.items.map((i) => i.text ?? "")].flatMap(findTopics).map((t) => topicOf(t.name));
+    if (!names.length) without.push(n);
+    for (const name of names) {
+      const t = by.get(name.toLowerCase()) ?? { name, notes: [] };
+      by.set(name.toLowerCase(), t);
+      if (t.notes.at(-1) !== n) t.notes.push(n);
+    }
+  }
+  return { topics: [...by.values()].sort((a, b) => b.notes.length - a.notes.length || a.name.localeCompare(b.name)), without };
 }
 
 /** The notes `body` links to. */
@@ -141,15 +185,15 @@ export function linksTo(body: string, path: string, index: NoteIndex): string[] 
   return [...new Set(findLinks(body).map((l) => resolveLink(linkTarget(l.inside), path, index)))].filter((p): p is string => p !== null && p !== path);
 }
 
-/** `body` with its links changed so each still means the same note after `from` became `to`. */
-export function relink(body: string, path: string, before: NoteIndex, after: NoteIndex, from: string, to: string): string {
-  const here = path === from ? to : path;
+/** `body` with its links changed so each still means the same note after the notes in `moved` went from one path to another. */
+export function relink(body: string, path: string, before: NoteIndex, after: NoteIndex, moved: ReadonlyMap<string, string>): string {
+  const here = moved.get(path) ?? path;
   let out = body;
   for (const { inside, at } of findLinks(body).reverse()) {
     const target = linkTarget(inside);
     const old = target ? resolveLink(target, path, before) : null;
     if (!old) continue;
-    const want = old === from ? to : old;
+    const want = moved.get(old) ?? old;
     if (resolveLink(target, here, after) === want) continue;
     const start = at + inside.indexOf(target);
     out = out.slice(0, start) + linkTextFor(want, here, after) + out.slice(start + target.length);

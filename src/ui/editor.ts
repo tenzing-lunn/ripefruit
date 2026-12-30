@@ -1,7 +1,7 @@
 /** The text of a page: markdown styled as you type, [[links]] and photos. From Cogito's note editor. */
-import { autocompletion, completionStatus, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-import { indentWithTab } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
+import { autocompletion, closeCompletion, completionStatus, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import { indentWithTab, insertNewlineAndIndent } from "@codemirror/commands";
+import { insertNewlineContinueMarkup, markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Prec, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, MatchDecorator, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
@@ -10,12 +10,13 @@ import { minimalSetup } from "codemirror";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { findHeading, linkAt, linkTarget, linkTextFor, noteHeadings, resolveLink, type NoteIndex } from "../core/links.ts";
-import { findMath, nameOf, folderOf } from "../core/note.ts";
+import { folds } from "./folds.ts";
+import { findMath, findTopics, folderOf, nameOf, topicOf } from "../core/note.ts";
 
 const STYLE = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "20px", fontWeight: "600" },
-  { tag: t.heading2, fontSize: "18px", fontWeight: "600" },
-  { tag: [t.heading3, t.heading4, t.heading5, t.heading6], fontWeight: "600" },
+  { tag: t.heading1, fontSize: "24px", fontWeight: "600", color: "var(--red)" },
+  { tag: t.heading2, fontSize: "20px", fontWeight: "600", color: "var(--blue)" },
+  { tag: [t.heading3, t.heading4, t.heading5, t.heading6], fontSize: "17px", fontWeight: "600", color: "var(--yellow)" },
   { tag: t.strong, fontWeight: "600" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
@@ -28,7 +29,7 @@ const THEME = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "inherit", lineHeight: "26px", overflow: "visible" },
   ".cm-content": { padding: "0", caretColor: "var(--fg)" },
-  ".cm-line": { padding: "0" },
+  ".cm-line": { padding: "0", position: "relative" },
   ".cm-cursor": { borderLeftColor: "var(--fg)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "#333 !important" },
   ".cm-wikilink": { textDecoration: "underline", textDecorationColor: "var(--ul)", textUnderlineOffset: "3px" },
@@ -38,6 +39,13 @@ const THEME = EditorView.theme({
   ".cm-found": { backgroundColor: "#4a4a4a" },
   ".cm-found-now": { backgroundColor: "var(--fg)", color: "var(--bg)" },
   ".cm-found-now *": { color: "var(--bg) !important" },
+  ".cm-topic, .cm-topic *": { color: "var(--blue) !important" },
+  ".cm-arrow": { position: "absolute", left: "-26px", top: "0", width: "26px", height: "26px", cursor: "pointer", color: "var(--ul)", fontSize: "12px", fontWeight: "400", textAlign: "center", userSelect: "none" },
+  ".cm-arrow::before": { content: '"▾"' },
+  ".cm-arrow.closed::before": { content: '"▸"' },
+  ".cm-arrow:hover": { color: "var(--fg)" },
+  ".cm-foldPlaceholder": { margin: "0 0 0 8px", padding: "0 6px", border: "0", backgroundColor: "var(--line)", color: "var(--dim)", fontSize: "14px", fontWeight: "400" },
+  "&.following .cm-topic": { cursor: "pointer", textDecoration: "underline", textDecorationColor: "var(--fg)", textUnderlineOffset: "3px" },
   "&.following .cm-wikilink": { cursor: "pointer", textDecorationColor: "var(--fg)" },
   ".cm-tooltip": { border: "1px solid var(--line)", backgroundColor: "var(--bg)", color: "var(--fg)" },
   ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "inherit", fontSize: "14px", maxHeight: "16em" },
@@ -74,6 +82,34 @@ function linkMarks(path: () => string, index: () => NoteIndex): Extension {
     },
     { decorations: (p) => p.marks },
   );
+}
+
+const markTopics = (state: EditorState) =>
+  Decoration.set(
+    findTopics(state.doc.toString()).map(({ name, at }) =>
+      Decoration.mark({ class: "cm-topic", attributes: { title: "cmd+click for every note on this" } }).range(at, at + 1 + name.length),
+    ),
+  );
+const topicMarks = StateField.define<DecorationSet>({
+  create: markTopics,
+  update: (d, tr) => (tr.docChanged ? markTopics(tr.state) : d),
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** What "#" and a letter lists: topics already used. What was typed comes first, so enter still just ends the line. */
+function completeTopic(names: () => string[]) {
+  return (context: CompletionContext): CompletionResult | null => {
+    const typed = context.matchBefore(/(?<=^|\s)#[\p{L}\p{N}_-]+$/u);
+    if (!typed || !findTopics(context.state.doc.toString()).some((t) => t.at === typed.from)) return null;
+    const word = typed.text.slice(1);
+    const like = names().filter((n) => n.toLowerCase().startsWith(word.toLowerCase()) && n.length > word.length);
+    if (!like.length) return null;
+    const asTyped = (view: EditorView) => {
+      closeCompletion(view);
+      insertNewlineContinueMarkup(view) || insertNewlineAndIndent(view);
+    };
+    return { from: typed.from + 1, filter: false, options: [{ label: word, apply: asTyped }, ...like.slice(0, 7).map((label) => ({ label }))] };
+  };
 }
 
 /** A new one each time: a pattern in use remembers where it is. */
@@ -281,7 +317,7 @@ export function jumpTo(view: EditorView, heading: string) {
   view.focus();
 }
 
-export function editorSetup(o: { path: () => string; index: () => NoteIndex; bodyOf: (path: string) => string; follow: (target: string, heading: string | null) => void; done: () => void; say: (text: string) => void }): Extension {
+export function editorSetup(o: { path: () => string; index: () => NoteIndex; bodyOf: (path: string) => string; follow: (target: string, heading: string | null) => void; topics: () => string[]; openTopic: (name: string) => void; done: () => void; say: (text: string) => void }): Extension {
   return [
     // Esc goes back, even with text selected. An open list of notes takes it first.
     Prec.highest(keymap.of([{ key: "Escape", run: (v) => completionStatus(v.state) !== "active" && (o.done(), true) }])),
@@ -290,11 +326,13 @@ export function editorSetup(o: { path: () => string; index: () => NoteIndex; bod
     markdown({ extensions: { remove: ["IndentedCode"] } }),
     syntaxHighlighting(STYLE),
     linkMarks(o.path, o.index),
+    topicMarks,
+    folds(o.path),
     photos,
     maths,
     webMarks,
     looked,
-    autocompletion({ override: [complete(o.path, o.index, o.bodyOf)], icons: false }),
+    autocompletion({ override: [complete(o.path, o.index, o.bodyOf), completeTopic(o.topics)], icons: false }),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "on", "aria-label": "note" }),
     EditorView.domEventHandlers({
@@ -307,6 +345,12 @@ export function editorSetup(o: { path: () => string; index: () => NoteIndex; bod
         if (url) {
           e.preventDefault();
           window.open(url);
+          return true;
+        }
+        const topic = findTopics(view.state.doc.toString()).find((t) => pos >= t.at && pos <= t.at + 1 + t.name.length);
+        if (topic) {
+          e.preventDefault();
+          o.openTopic(topicOf(topic.name));
           return true;
         }
         const link = linkAt(line.text, pos - line.from);

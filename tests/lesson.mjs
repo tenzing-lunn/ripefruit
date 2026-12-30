@@ -22,7 +22,7 @@ const page = await app.firstWindow();
 page.on("console", (m) => m.type() === "error" && console.log("CONSOLE", m.text()));
 const done = (n) => page.waitForFunction((n) => document.querySelectorAll(".keep").length >= n || document.querySelector(".problem"), n, { timeout: 60000 });
 const last = () => page.locator(".tutor").last().innerText();
-await page.click('[data-path="Entropy.md"]');
+await page.dblclick('[data-path="Entropy.md"]');
 await page.waitForSelector(".cm-content");
 await page.keyboard.press("Meta+l");
 await page.waitForSelector(".learn textarea");

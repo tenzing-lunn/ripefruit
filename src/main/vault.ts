@@ -10,9 +10,14 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { noteIndex } from "../core/links.ts";
-import { drawingId, folderOf, freePath, nameOf, relink, safeName, splitHead, withDrawingId, type Note, type SavedItem } from "../core/note.ts";
+import { baseOf, drawingId, folderOf, freePath, nameOf, relink, safeName, splitHead, withDrawingId, type Note, type SavedItem } from "../core/note.ts";
 
 type Read = { head: string; body: string; crlf: boolean; created: number };
+
+/** Where each note went, and the notes whose links could not be changed. */
+export type Moved = { moved: [string, string][]; failed: string[] };
+/** Where photos are kept. */
+const PHOTOS = "photos";
 
 export type Saved = { path: string; conflict: boolean };
 
@@ -117,6 +122,44 @@ export function openVault(root: string, backups: string) {
     write(full(p), was?.crlf ? text.replaceAll("\n", "\r\n") : text, was?.created);
   }
 
+  const isFolder = (p: string) => fs.statSync(full(p), { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+  /** `name` in `into`, or "name 2"… when something there has it. `self` is the folder being renamed. */
+  function freeFolder(into: string, name: string, self?: string): string {
+    const there = new Set(fs.readdirSync(path.join(root, into)).map((n) => n.toLowerCase()));
+    if (self) there.delete(baseOf(self).toLowerCase());
+    let n = name;
+    for (let i = 2; there.has(n.toLowerCase()); i++) n = `${name} ${i}`;
+    return into ? `${into}/${n}` : n;
+  }
+
+  /** Moves a note or a folder, then changes every link that would now mean something else. */
+  function relocate(from: string, to: string): Moved {
+    if (from === PHOTOS) throw new Error("ripefruit keeps your photos in that folder, so it has to stay.");
+    const all = paths();
+    const at = (o: string) => (o === from ? to : o.startsWith(`${from}/`) ? to + o.slice(from.length) : o);
+    const moved = new Map(all.filter((o) => at(o) !== o).map((o) => [o, at(o)]));
+    const before = noteIndex(all);
+    const after = noteIndex(all.map(at));
+    for (const o of moved.keys()) backUp(o);
+    fs.renameSync(full(from), full(to));
+    for (const o of moved.values()) backedUp.add(o);
+    const failed: string[] = [];
+    for (const o of all) {
+      try {
+        const was = read(at(o));
+        const body = relink(was.body, o, before, after, moved);
+        if (body === was.body) continue;
+        backUp(at(o));
+        const text = was.head + body;
+        write(full(at(o)), was.crlf ? text.replaceAll("\n", "\r\n") : text, was.created);
+      } catch {
+        failed.push(at(o));
+      }
+    }
+    return { moved: [...moved], failed };
+  }
+
   return {
     root,
 
@@ -144,8 +187,8 @@ export function openVault(root: string, backups: string) {
       return { path: p, body, created, items: itemsOf(head) };
     },
 
-    create(name: string, body: string, items: SavedItem[] = []): string {
-      const p = freePath("", safeName(name) || "Untitled", taken());
+    create(name: string, body: string, items: SavedItem[] = [], folder = ""): string {
+      const p = freePath(folder, safeName(name) || "Untitled", taken());
       put(p, null, body, items);
       backedUp.add(p);
       return p;
@@ -170,35 +213,46 @@ export function openVault(root: string, backups: string) {
       return { path: mine, conflict: true };
     },
 
-    /** Renames the note and changes links to it. Returns its new path and any notes whose links could not be changed. */
-    rename(p: string, name: string): { path: string; failed: string[] } {
+    /** Renames the note and changes links to it. */
+    rename(p: string, name: string): Moved {
       const clean = safeName(name);
-      if (!clean || clean === nameOf(p)) return { path: p, failed: [] };
-      const all = paths();
-      const others = new Set(all.filter((o) => o !== p).map((o) => o.toLowerCase()));
+      if (!clean || clean === nameOf(p)) return { moved: [], failed: [] };
+      const others = new Set(paths().filter((o) => o !== p).map((o) => o.toLowerCase()));
       const to = freePath(folderOf(p), clean, others);
-      if (to === p) return { path: p, failed: [] };
-      const before = noteIndex(all);
-      const after = noteIndex(all.map((o) => (o === p ? to : o)));
-      backUp(p);
-      fs.renameSync(full(p), full(to));
-      backedUp.add(to);
-      const failed: string[] = [];
-      for (const o of all) {
-        const at = o === p ? to : o;
-        try {
-          const was = read(at);
-          const body = relink(was.body, o, before, after, p, to);
-          if (body === was.body) continue;
-          backUp(at);
-          const text = was.head + body;
-          write(full(at), was.crlf ? text.replaceAll("\n", "\r\n") : text, was.created);
-        } catch {
-          failed.push(at);
-        }
-      }
-      return { path: to, failed };
+      return to === p ? { moved: [], failed: [] } : relocate(p, to);
     },
+
+    /** Puts a note or a folder into another folder ("" is the top), and changes links to match. */
+    move(p: string, into: string): Moved {
+      if (folderOf(p) === into) return { moved: [], failed: [] };
+      if (into && !isFolder(into)) throw new Error("That folder is gone.");
+      if (!isFolder(p)) return relocate(p, freePath(into, nameOf(p), taken()));
+      if (into === p || into.startsWith(`${p}/`)) throw new Error("A folder cannot go inside itself.");
+      return relocate(p, freeFolder(into, baseOf(p)));
+    },
+
+    renameFolder(p: string, name: string): Moved {
+      const clean = safeName(name);
+      if (!clean || clean === baseOf(p)) return { moved: [], failed: [] };
+      return relocate(p, freeFolder(folderOf(p), clean, p));
+    },
+
+    makeFolder(into: string, name: string): string {
+      const p = freeFolder(into, safeName(name) || "new folder");
+      fs.mkdirSync(full(p), { recursive: true });
+      return p;
+    },
+
+    /** Every folder, also empty ones. The one that only holds photos is left out. */
+    folders(folder = ""): string[] {
+      return fs.readdirSync(path.join(root, folder), { withFileTypes: true }).flatMap((e) => {
+        const p = folder ? `${folder}/${e.name}` : e.name;
+        return !e.isDirectory() || e.name.startsWith(".") || (p === PHOTOS && !paths(p).length) ? [] : [p, ...this.folders(p)];
+      });
+    },
+
+    /** The notes in a folder, or just the note. */
+    notesAt: (p: string) => (isFolder(p) ? paths(p) : [p]),
 
     /** Copies the note to the backups, so the Trash is not the only copy. */
     backUp,
