@@ -7,6 +7,8 @@
  * indexer/tests/test_graph.py.
  */
 
+import { unsized } from "./sizes.ts";
+
 /** Every note id, plus a lookup from lowercased name to the notes with it. */
 export interface NoteIndex {
 	paths: ReadonlySet<string>;
@@ -91,13 +93,22 @@ export function noteHeadings(body: string): { text: string; offset: number }[] {
 		if (fence === null) {
 			if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) fence = m[1]!;
 			else {
-				const text = /^ {0,3}#{1,6}[ \t]+(.*)$/.exec(line)?.[1]?.replace(/(^|[ \t]+)#+[ \t]*$/, "").trim();
+				const text = /^ {0,3}#{1,6}[ \t]+(.*)$/.exec(unsized(line))?.[1]?.replace(/(^|[ \t]+)#+[ \t]*$/, "").trim();
 				if (text) out.push({ text, offset });
 			}
 		} else if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length && m[2]!.trim() === "") fence = null;
 		offset += line.length + 1;
 	}
 	return out;
+}
+
+/** What is under the heading called `heading`, with the heading: down to the next one as big or bigger. Null if there is none. */
+export function sectionOf(body: string, heading: string): string | null {
+	const at = findHeading(body, heading);
+	if (at === null) return null;
+	const size = (offset: number) => /#+/.exec(body.slice(offset))![0].length;
+	const next = noteHeadings(body).find((h) => h.offset > at && size(h.offset) <= size(at));
+	return body.slice(at, next?.offset);
 }
 
 /** Where the heading called `heading` starts in `body`; null if there is

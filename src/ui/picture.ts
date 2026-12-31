@@ -4,6 +4,7 @@
  * lands beside the words it was made beside.
  */
 import { findLine, unmarked, type Note } from "../core/note.ts";
+import { unsized } from "../core/sizes.ts";
 import { COLUMN, LINE } from "./drawing.ts";
 import { PHOTO, isPasted, photoUrl } from "./editor.ts";
 import { rowsInside } from "./shape.ts";
@@ -63,7 +64,7 @@ export async function layOut(note: Note, limit = Infinity, clean = false): Promi
       images.push({ top: y, w, h, img, asIs });
       y += h;
     } else
-      for (const row of wrap(pen, clean ? unmarked(line) : line, () => COLUMN)) {
+      for (const row of wrap(pen, clean ? unmarked(line) : unsized(line), () => COLUMN)) {
         texts.push({ top: y, row });
         y += LINE;
       }

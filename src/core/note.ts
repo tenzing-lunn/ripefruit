@@ -1,4 +1,5 @@
 /** What a note file is made of, and how links and names in it are read and changed. */
+import { TAG, unsized } from "./sizes.ts";
 import { linkTarget, linkTextFor, resolveLink, type NoteIndex } from "./links.ts";
 
 export type Pt = [number, number];
@@ -39,7 +40,7 @@ export function plain(message: string): string {
 
 /** A line of a note without its markdown signs, for a grid tile. */
 export const unmarked = (line: string) =>
-  line
+  unsized(line)
     .replace(/^\s*#{1,6}\s+/, "")
     .replace(/^(\s*)>\s?/, "$1")
     .replace(/^(\s*[-*+]\s+)\[ \]\s+/, "$1")
@@ -97,7 +98,7 @@ export function safeName(name: string): string {
 export function nameFromText(body: string): string {
   for (const line of body.split("\n")) {
     if (/^\s*!\[\[/.test(line)) continue;
-    const name = safeName(line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?|\d+[.)]\s+)/, "").replace(/\*\*|__|`|~~/g, ""));
+    const name = safeName(unsized(line).replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?|\d+[.)]\s+)/, "").replace(/\*\*|__|`|~~/g, ""));
     if (name) return name;
   }
   return "";
@@ -115,7 +116,7 @@ export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1).re
 export const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
 /** The lines outside code blocks, where each starts, and whether a place in one is in `code`. */
-function proseLines(body: string): { line: string; at: number; inCode: (i: number) => boolean }[] {
+export function proseLines(body: string): { line: string; at: number; inCode: (i: number) => boolean }[] {
   const out: ReturnType<typeof proseLines> = [];
   let at = 0;
   let fence: string | null = null;
@@ -136,12 +137,22 @@ function proseLines(body: string): { line: string; at: number; inCode: (i: numbe
 /** "ml/deep" -> "deep". */
 export const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-/** Every [[link]] outside code, with where the words between the brackets start. Embeds (![[ ]]) are not links. */
+/** Every [[link]] outside code, with where the words between the brackets start. A note shown with ![[ ]] is linked to as well. */
 export function findLinks(body: string): { inside: string; at: number }[] {
   const out: { inside: string; at: number }[] = [];
   for (const { line, at, inCode } of proseLines(body))
-    for (const l of line.matchAll(/(!?)\[\[([^[\]\n]+)\]\]/g)) if (!l[1] && !inCode(l.index)) out.push({ inside: l[2]!, at: at + l.index + 2 });
+    for (const l of line.matchAll(/\[\[([^[\]\n]+)\]\]/g)) if (!inCode(l.index)) out.push({ inside: l[1]!, at: at + l.index + 2 });
   return out;
+}
+
+const FILE = /\.(?:png|jpe?g|webp|gif|heic|svg|bmp|avif|pdf|mp4|mov|webm|m4a|mp3|wav|canvas|base)$/i;
+/** Every ![[note]] on a line of its own, outside code. Pictures and other files are not notes. */
+export function findEmbeds(body: string): { inside: string; from: number; to: number }[] {
+  if (!body.includes("![[")) return [];
+  return proseLines(body).flatMap(({ line, at }) => {
+    const inside = /^\s*!\[\[([^[\]\n]+)\]\]\s*$/.exec(line)?.[1];
+    return inside && !FILE.test(linkTarget(inside)) ? [{ inside, from: at, to: at + line.length }] : [];
+  });
 }
 
 /** Every #topic outside code, formulas and links, by Obsidian's rules: after a space, and not only digits. `at` is where the # is. */
@@ -149,7 +160,8 @@ export function findTopics(body: string): { name: string; at: number }[] {
   const out: { name: string; at: number }[] = [];
   if (!body.includes("#")) return out;
   const sums = findMath(body);
-  for (const { line, at, inCode } of proseLines(body)) {
+  for (const { line: raw, at, inCode } of proseLines(body)) {
+    const line = raw.replace(TAG, (t) => " ".repeat(t.length));
     const links = [...line.matchAll(/\[\[[^[\]\n]*\]\]/g)].map((l) => [l.index, l.index + l[0].length] as const);
     for (const t of line.matchAll(/(?<=^|\s)#([\p{L}\p{M}\p{N}\p{Extended_Pictographic}_/-]+)/gu)) {
       const i = at + t.index;

@@ -1,0 +1,194 @@
+// Notes shown in notes, and words made bigger: node tests/shown.mjs [folder for pictures]
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { _electron } from "playwright-core";
+const shots = process.argv[2] ?? os.tmpdir();
+const d = fs.mkdtempSync(path.join(os.tmpdir(), "ripefruit-shown-"));
+const N = path.join(d, "notes");
+const w = (n, t) => { fs.mkdirSync(path.dirname(path.join(N, n)), { recursive: true }); fs.writeFileSync(path.join(N, `${n}.md`), t); };
+const body = (n) => fs.readFileSync(path.join(N, `${n}.md`), "utf8");
+w("Garden", "What I know so far.\n\n![[Beds]]\n\nthe middle\n\n![[ml/Water#Evening]]\n\n![[Nowhere]]\n\nthe end");
+w("Beds", "## Tomatoes\n\nAlong the **south** wall, $x^2$ apart. See [[Water]]. #plants\n\n- beans\n- peas");
+w("ml/Water", "# Water\n\n## Morning\n\nnot this\n\n## Evening\n\nWhen it is cool. [[Pipes]]\n\n## Night\n\nnor this");
+w("Loop", "round\n\n![[Loop]]\n\n![[Back]]");
+w("Back", "back again\n\n![[Loop]]");
+w("Long", Array.from({ length: 300 }, (_, i) => `line ${i} ${"and more words ".repeat(i % 9)}`).join("\n"));
+w("Holds long", "top\n\n![[Long]]\n\nbottom");
+w("Plain", "one two three\n\n## A heading\n\nlast line");
+const app = await _electron.launch({ ...(process.env.APP ? { executablePath: process.env.APP, args: [] } : { args: ["."] }), env: { ...process.env, HOME: d, RIPEFRUIT_TEST: "1", RIPEFRUIT_NOTES: N, RIPEFRUIT_DATA: path.join(d, "data"), RIPEFRUIT_SITE: "http://127.0.0.1:9" } });
+const page = await app.firstWindow();
+page.setDefaultTimeout(4000);
+page.on("pageerror", (e) => { process.exitCode = 1; console.log("PAGE ERROR", e.message); });
+page.on("console", (m) => { if (m.type() === "error") { process.exitCode = 1; console.log("CONSOLE", m.text()); } });
+await (await page.context().newCDPSession(page)).send("Emulation.setFocusEmulationEnabled", { enabled: true });
+await page.waitForSelector(".tiles");
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (f) => { for (let i = 0; i < 40; i++) { if (await f()) return; await wait(100); } assert.fail(`never: ${f}`); };
+const shot = (n) => page.screenshot({ path: path.join(shots, `${n}.png`) });
+const step = async (name, f) => {
+  try { await f(); console.log("ok  ", name); }
+  catch (e) { process.exitCode = 1; await shot("SHOWN-FAIL").catch(() => {}); console.log("FAIL", name, "\n", e.message.split("\n").slice(0, 14).join("\n"), (e.stack.match(/shown\.mjs:\d+/g) ?? []).join(" ")); }
+};
+const home = async () => { await page.keyboard.press("Meta+g"); await page.waitForSelector(".tile.new"); };
+const open = async (n) => { await home(); await page.dblclick(`[data-path="${n}.md"]`); await titled(n.split("/").pop()); await wait(200); };
+const titled = (t) => page.waitForFunction((t) => document.querySelector(".title")?.value === t, t);
+const box = (i) => page.locator(".paper > div > .cm-editor > .cm-scroller > .cm-content > .shown").nth(i);
+const text = (i) => box(i).innerText();
+const top = ".paper > div > .cm-editor > .cm-scroller > .cm-content > .cm-line";
+const mark = async (words) => page.evaluate((words) => {
+  const walk = document.createTreeWalker(document.querySelector(".cm-content"), NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode()); ) { const i = n.data.indexOf(words); if (i >= 0) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + words.length); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return; } }
+  throw new Error(`no ${words}`);
+}, words).then(() => wait(80));
+
+await step("a note, one part of a note, and a missing note", async () => {
+  await open("Garden");
+  assert.match(await text(0), /^Beds\n[\s\S]*Tomatoes[\s\S]*south[\s\S]*peas/);
+  assert.equal(await box(0).locator(".math").count(), 1);
+  assert.ok((await box(0).boundingBox()).height < 280, "no empty space under the words");
+  assert.match(await text(1), /^Water\n[\s\S]*Evening[\s\S]*cool/);
+  assert.doesNotMatch(await text(1), /not this|nor this/);
+  assert.match(await text(2), /Nowhere\nno note has this name yet/);
+  assert.doesNotMatch(await page.locator(".cm-content").first().innerText(), /!\[\[/);
+  await shot("shown");
+});
+await step("a click shows what was typed; moving away hides it", async () => {
+  await box(0).locator("text=beans").click();
+  await wait(100);
+  assert.ok((await page.locator(top).allInnerTexts()).includes("![[Beds]]"));
+  assert.match(await text(0), /peas/);
+  await shot("shown-typed");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await wait(100);
+  assert.ok(!(await page.locator(top).allInnerTexts()).includes("![[Beds]]"));
+  for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Meta+ArrowUp");
+  let met = 0;
+  for (let i = 0; i < 10; i++) { await page.keyboard.press("ArrowDown"); await wait(30); if ((await page.locator(top).allInnerTexts()).some((t) => t.startsWith("![["))) met++; }
+  assert.ok(met > 0, "arrow keys reach the boxes");
+  assert.equal(body("Garden").match(/!\[\[/g).length, 3);
+});
+await step("cmd+click opens the note, and links inside go where they went there", async () => {
+  await box(0).locator(".shown-name").click({ modifiers: ["Meta"] });
+  await titled("Beds");
+  await page.keyboard.press("Escape");
+  await titled("Garden");
+  await wait(150);
+  await box(0).locator(".cm-wikilink").click({ modifiers: ["Meta"] });
+  await titled("Water");
+  await page.keyboard.press("Escape");
+  await titled("Garden");
+  await wait(150);
+  await box(1).locator(".cm-wikilink").click({ modifiers: ["Meta"] });
+  await titled("Pipes");
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("copper");
+  await until(() => fs.existsSync(path.join(N, "ml/Pipes.md")));
+  await page.keyboard.press("Escape");
+  await titled("Garden");
+});
+await step("it follows the note it shows, and its new name", async () => {
+  fs.writeFileSync(path.join(N, "Beds.md"), "all roses now");
+  await until(async () => /all roses now/.test(await text(0)));
+  await box(0).locator(".shown-name").click({ modifiers: ["Meta"] });
+  await titled("Beds");
+  await page.fill(".title", "Rows");
+  await page.keyboard.press("Enter");
+  await until(() => /!\[\[Rows\]\]/.test(body("Garden")));
+  await page.waitForSelector(".from >> text=Garden");
+  await page.keyboard.press("Escape");
+  await titled("Garden");
+  await until(async () => /^Rows/.test(await text(0)));
+});
+await step("typing one shows it at once", async () => {
+  await open("Plain");
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.type("\n![[Row");
+  await page.waitForSelector(".cm-tooltip-autocomplete");
+  await wait(150);
+  await page.keyboard.press("Enter");
+  await until(async () => (await page.locator(".shown").count()) === 1);
+  assert.match(await text(0), /all roses now/);
+  await until(() => body("Plain").endsWith("![[Rows]]"));
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Backspace");
+  await until(() => body("Plain").endsWith("last line"));
+  assert.equal(await page.locator(".shown").count(), 0);
+});
+await step("a note inside itself stops", async () => {
+  await open("Loop");
+  assert.match(await text(0), /not shown again/);
+  assert.match(await text(1), /back again[\s\S]*not shown again/);
+  await shot("shown-loop");
+});
+await step("a long one can be read to its end, and coming back lands where it was", async () => {
+  await open("Holds long");
+  const s = page.locator(".page .scroll");
+  for (let i = 0; i < 60; i++) { await s.evaluate((e) => (e.scrollTop += 400)); await wait(15); }
+  await wait(300);
+  assert.match(await box(0).innerText(), /line 299/);
+  await s.evaluate((e) => (e.scrollTop = 3000));
+  await wait(300);
+  const was = await s.evaluate((e) => e.scrollTop);
+  await page.keyboard.press("Meta+g");
+  await page.waitForSelector(".tile.new");
+  await open("Holds long");
+  await s.evaluate((e) => (e.scrollTop = 3000));
+  await wait(300);
+  await shot("shown-long");
+  assert.match(await box(0).innerText(), /line \d\d/);
+  assert.equal(await s.evaluate((e) => e.scrollTop), was);
+});
+const px = (words) => page.evaluate((words) => { const w = document.createTreeWalker(document.querySelector(".cm-content"), NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes(words)) return getComputedStyle(n.parentElement).fontSize; }, words);
+await step("highlighted words get bigger and smaller", async () => {
+  await open("Plain");
+  assert.equal(await page.locator("text=bigger").count(), 0);
+  await mark("two");
+  await page.click("text=bigger");
+  await page.click("text=bigger");
+  assert.equal(await px("two"), "24px");
+  assert.equal(await px("one"), "16px");
+  assert.doesNotMatch(await page.locator(".cm-content").innerText(), /span/);
+  await page.keyboard.press("Meta+=");
+  assert.equal(await px("two"), "30px");
+  await shot("bigger");
+  await until(() => body("Plain").startsWith('one <span style="font-size:30px">two</span> three'));
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Meta+-");
+  await until(() => body("Plain").startsWith("one two three\n"));
+  await mark("A heading");
+  await page.keyboard.press("Meta+=");
+  assert.equal(await px("A heading"), "24px");
+  await page.keyboard.press("Meta+z");
+  assert.equal(await px("A heading"), "20px");
+});
+await step("deleting beside or across bigger words leaves nothing behind", async () => {
+  await mark("two");
+  await page.keyboard.press("Meta+=");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Backspace");
+  await until(() => body("Plain").startsWith('one <span style="font-size:20px">tw</span> three'));
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await until(() => body("Plain").startsWith("one  three"));
+  await page.keyboard.type("two");
+  await mark("two");
+  await page.keyboard.press("Meta+=");
+  await page.keyboard.type("2");
+  await wait(700);
+  assert.doesNotMatch(body("Plain").replace(/<span style="font-size:20px">2<\/span>/, "2"), /span/);
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.press("Meta+=");
+  await wait(700);
+  await page.keyboard.press("Meta+ArrowUp");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await wait(700);
+  assert.equal((body("Plain").match(/<span/g) ?? []).length, (body("Plain").match(/<\/span>/g) ?? []).length);
+  await home();
+  assert.doesNotMatch(await page.locator(".tiles").innerText(), /span/);
+});
+await app.evaluate(({ app }) => app.quit()).catch(() => {});
+await wait(500);
+fs.rmSync(d, { recursive: true, force: true });

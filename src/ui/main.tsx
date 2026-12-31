@@ -5,6 +5,7 @@ import type { ZoomTransform } from "d3-zoom";
 import { noteIndex, resolveLink } from "../core/links.ts";
 import type { Listing, Moved } from "../core/api.ts";
 import { folderOf, linksTo, nameOf, safeName, topicsOf, type Note } from "../core/note.ts";
+import { unsized } from "../core/sizes.ts";
 import { Files } from "./files.tsx";
 import { moveFolds } from "./folds.ts";
 import { Grid } from "./grid.tsx";
@@ -318,7 +319,7 @@ function App() {
     const where = new Map(order.map((o, i) => [o, i]));
     const all = [...(notes ?? [])].sort((a, b) => (where.get(a.path) ?? -1) - (where.get(b.path) ?? -1));
     if (!q) return all;
-    return all.filter((n) => nameOf(n.path).toLowerCase().includes(q) || n.body.toLowerCase().includes(q) || n.items.some((i) => i.text?.toLowerCase().includes(q)));
+    return all.filter((n) => nameOf(n.path).toLowerCase().includes(q) || unsized(n.body).toLowerCase().includes(q) || n.items.some((i) => i.text?.toLowerCase().includes(q)));
   }, [notes, order, query]);
 
   const { topics, without } = useMemo(() => topicsOf(notes ?? []), [notes]);

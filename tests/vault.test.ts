@@ -93,7 +93,7 @@ test("renaming changes the links to a note, and nothing in code", () => {
   put("sub/B.md", "see [[old|that]] and ![[Old]] and `[[Old]]`\n```\n[[Old]]\n```\n[[Other]]");
   assert.deepEqual(vault.rename("Old.md", "New: name"), { moved: [["Old.md", "New name.md"]], failed: [] });
   assert.equal(get("New name.md"), "me [[New name#Top]]");
-  assert.equal(get("sub/B.md"), "see [[New name|that]] and ![[Old]] and `[[Old]]`\n```\n[[Old]]\n```\n[[Other]]");
+  assert.equal(get("sub/B.md"), "see [[New name|that]] and ![[New name]] and `[[Old]]`\n```\n[[Old]]\n```\n[[Other]]");
 });
 
 test("renaming to a taken name adds a number; changing only capitals works", () => {
@@ -128,7 +128,7 @@ test("a drawing finds its line again", () => {
   assert.equal(findLine({ line: 9, lineText: "gone" }, ["a", "b"]), 1);
 });
 
-test("links", () => assert.deepEqual(findLinks("a [[b]] ![[c]]").map((l) => l.inside), ["b"]));
+test("links", () => assert.deepEqual(findLinks("a [[b]] ![[c]]").map((l) => l.inside), ["b", "c"]));
 
 test("a path cannot leave the folder", () => {
   const { vault } = make();

@@ -76,6 +76,13 @@ input.row { background: var(--line); }
 .photo img.pasted { width: auto; max-width: 640px; }
 .photo img.original { filter: none; mix-blend-mode: normal; }
 
+.shown { padding: 6px 0; cursor: default; user-select: none; }
+.shown > div { padding: 8px 16px 12px; border: 1px solid var(--line); }
+.shown .shown > div { padding: 6px 12px 8px; }
+.shown-name { overflow: hidden; color: var(--dim); font-size: 14px; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
+.shown-name:hover { color: var(--fg); }
+.shown .photo img { max-width: 100%; }
+
 .math { cursor: text; }
 .math.display { padding: 6px 0; overflow-x: auto; overflow-y: hidden; }
 .math .katex-display { margin: 0; }
@@ -83,6 +90,7 @@ input.row { background: var(--line); }
 
 .layer { position: absolute; inset: 0; pointer-events: none; }
 .tool-type .cm-content { min-height: 50vh; }
+.tool-type .shown .cm-content { min-height: 0; }
 .page:not(.tool-type) .paper .cm-editor { pointer-events: none; }
 .tool-pen .sheet, .tool-shape .sheet { cursor: crosshair; user-select: none; }
 .tool-select .sheet { cursor: default; user-select: none; }

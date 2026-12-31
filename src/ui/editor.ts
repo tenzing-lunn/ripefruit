@@ -10,7 +10,10 @@ import { minimalSetup } from "codemirror";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { findHeading, linkAt, linkTarget, linkTextFor, noteHeadings, resolveLink, type NoteIndex } from "../core/links.ts";
+import { TAG } from "../core/sizes.ts";
+import { embeds, stops } from "./embeds.ts";
 import { folds } from "./folds.ts";
+import { sizes } from "./sizes.ts";
 import { findMath, findTopics, folderOf, nameOf, topicOf } from "../core/note.ts";
 
 const STYLE = HighlightStyle.define([
@@ -61,9 +64,10 @@ function linkMarks(path: () => string, index: () => NoteIndex): Extension {
   const missing = Decoration.mark({ class: "cm-wikilink cm-wikilink-missing", attributes: { title: "cmd+click to start this note" } });
   const bracket = Decoration.mark({ class: "cm-bracket" });
   const links = new MatchDecorator({
-    regexp: /(?<!!)\[\[([^[\]\n]+)\]\]/g,
+    regexp: /!?\[\[([^[\]\n]+)\]\]/g,
     decorate(add, from, to, m) {
       const target = linkTarget(m[1]!);
+      if (m[0][0] === "!") from++;
       add(from, from + 2, bracket);
       add(from + 2, to - 2, target === "" || resolveLink(target, path(), index()) ? on : missing);
       add(to - 2, to, bracket);
@@ -175,7 +179,7 @@ type Sums = { found: ReturnType<typeof findMath>; marks: DecorationSet };
 function drawMath(state: EditorState, found: Sums["found"]): Sums {
   const b = new RangeSetBuilder<Decoration>();
   for (const m of found) {
-    if (state.selection.ranges.some((r) => r.from <= m.to && r.to >= m.from)) continue;
+    if (!state.readOnly && state.selection.ranges.some((r) => r.from <= m.to && r.to >= m.from)) continue;
     // On lines of its own it is a block; among words it stays in the row.
     const block = m.display && !state.sliceDoc(state.doc.lineAt(m.from).from, m.from).trim() && !state.sliceDoc(m.to, state.doc.lineAt(m.to).to).trim();
     if (block) b.add(state.doc.lineAt(m.from).from, state.doc.lineAt(m.to).to, Decoration.replace({ widget: new MathWidget(m.tex, true), block: true }));
@@ -194,7 +198,8 @@ export const lookFor = StateEffect.define<{ words: string; now: number }>();
 export function wordsAt(text: string, words: string): number[] {
   const at: number[] = [];
   const [all, one] = [text.toLowerCase(), words.toLowerCase()];
-  if (one) for (let i = all.indexOf(one); i >= 0; i = all.indexOf(one, i + one.length)) at.push(i);
+  const signs = [...text.matchAll(TAG)].map((t) => [t.index, t.index + t[0].length] as const);
+  if (one) for (let i = all.indexOf(one); i >= 0; i = all.indexOf(one, i + one.length)) if (!signs.some(([a, b]) => i < b && i + one.length > a)) at.push(i);
   return at;
 }
 const looked = StateField.define<{ words: string; now: number; marks: DecorationSet }>({
@@ -232,7 +237,7 @@ const picturesIn = (data: DataTransfer | null) => [...(data?.files ?? [])].filte
 /** What "[[" lists: your notes, then after "#" the headings of the one named. */
 function complete(path: () => string, index: () => NoteIndex, bodyOf: (path: string) => string) {
   return (context: CompletionContext): CompletionResult | null => {
-    const open = context.matchBefore(/(?<!!)\[\[[^[\]|\n]*$/);
+    const open = context.matchBefore(/\[\[[^[\]|\n]*$/);
     if (!open) return null;
     const write = (text: string) => (view: EditorView, _c: unknown, from: number, to: number) => {
       const closed = view.state.sliceDoc(to, to + 2) === "]]";
@@ -317,49 +322,67 @@ export function jumpTo(view: EditorView, heading: string) {
   view.focus();
 }
 
-export function editorSetup(o: { path: () => string; index: () => NoteIndex; bodyOf: (path: string) => string; follow: (target: string, heading: string | null) => void; topics: () => string[]; openTopic: (name: string) => void; done: () => void; say: (text: string) => void }): Extension {
+/** What a note's text needs to know of the notes around it. */
+export type Around = { path: () => string; index: () => NoteIndex; bodyOf: (path: string) => string; follow: (target: string, heading: string | null) => void; openTopic: (name: string) => void };
+
+/** Cmd+click on an address, a topic or a link goes there. */
+const goes = (o: Around) =>
+  EditorView.domEventHandlers({
+    mousedown(e, view) {
+      if (!e.metaKey) return false;
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (pos === null) return false;
+      const line = view.state.doc.lineAt(pos);
+      const url = webAt(line.text, pos - line.from);
+      if (url) {
+        e.preventDefault();
+        window.open(url);
+        return true;
+      }
+      const topic = findTopics(view.state.doc.toString()).find((t) => pos >= t.at && pos <= t.at + 1 + t.name.length);
+      if (topic) {
+        e.preventDefault();
+        o.openTopic(topicOf(topic.name));
+        return true;
+      }
+      const link = linkAt(line.text, pos - line.from);
+      if (!link || PHOTO.test(line.text)) return false;
+      e.preventDefault();
+      if (link.target || view.state.readOnly) o.follow(link.target, link.heading);
+      else if (link.heading) jumpTo(view, link.heading);
+      return true;
+    },
+  });
+
+/** How a note looks, on its own page and shown in another. */
+const reading = (o: Around, within: string[] = []): Extension => [
+  markdown({ extensions: { remove: ["IndentedCode"] } }),
+  syntaxHighlighting(STYLE),
+  linkMarks(o.path, o.index),
+  topicMarks,
+  sizes,
+  photos,
+  embeds(o, within, reading),
+  maths,
+  webMarks,
+  goes(o),
+  EditorView.lineWrapping,
+  THEME,
+];
+
+export function editorSetup(o: Around & { topics: () => string[]; done: () => void; say: (text: string) => void }): Extension {
   return [
     // Esc goes back, even with text selected. An open list of notes takes it first.
     Prec.highest(keymap.of([{ key: "Escape", run: (v) => completionStatus(v.state) !== "active" && (o.done(), true) }])),
     keymap.of([indentWithTab]),
     minimalSetup,
-    markdown({ extensions: { remove: ["IndentedCode"] } }),
-    syntaxHighlighting(STYLE),
-    linkMarks(o.path, o.index),
-    topicMarks,
+    reading(o),
+    stops,
     folds(o.path),
-    photos,
-    maths,
-    webMarks,
     looked,
     autocompletion({ override: [complete(o.path, o.index, o.bodyOf), completeTopic(o.topics)], icons: false }),
-    EditorView.lineWrapping,
     EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "on", "aria-label": "note" }),
     EditorView.domEventHandlers({
-      mousedown(e, view) {
-        if (!e.metaKey) return false;
-        const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-        if (pos === null) return false;
-        const line = view.state.doc.lineAt(pos);
-        const url = webAt(line.text, pos - line.from);
-        if (url) {
-          e.preventDefault();
-          window.open(url);
-          return true;
-        }
-        const topic = findTopics(view.state.doc.toString()).find((t) => pos >= t.at && pos <= t.at + 1 + t.name.length);
-        if (topic) {
-          e.preventDefault();
-          o.openTopic(topicOf(topic.name));
-          return true;
-        }
-        const link = linkAt(line.text, pos - line.from);
-        if (!link || line.text[line.text.lastIndexOf("[[", pos - line.from) - 1] === "!") return false;
-        e.preventDefault();
-        if (link.target) o.follow(link.target, link.heading);
-        else if (link.heading) jumpTo(view, link.heading);
-        return true;
-      },
       paste(e, view) {
         const files = picturesIn(e.clipboardData);
         if (!files.length || e.clipboardData!.getData("text/plain")) return false;
@@ -374,6 +397,5 @@ export function editorSetup(o: { path: () => string; index: () => NoteIndex; bod
         return true;
       },
     }),
-    THEME,
   ];
 }

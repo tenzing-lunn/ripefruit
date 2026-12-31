@@ -9,6 +9,8 @@ import { nameFromText, nameOf, type Item, type Note, type Pt } from "../core/not
 import { Box } from "./box.tsx";
 import { COLUMN, LINE, drawing, itemsOf, place, putItems, toSaved, topOf, type Placed } from "./drawing.ts";
 import { foldOver, openFolds, refold } from "./folds.ts";
+import { resize } from "./sizes.ts";
+import { unsized } from "../core/sizes.ts";
 import { tooThin } from "./shape.ts";
 import { editorSetup, jumpTo, lookFor, notesChanged, wordsAt } from "./editor.ts";
 
@@ -236,7 +238,7 @@ export function Page(p: {
         const { state } = view.current!;
         const range = state.selection.main;
         const path = file.current.path ?? `${titleNow.current || "Untitled"}.md`;
-        return { note: { path, body: state.doc.toString(), created: 0, items: toSaved(state) }, selected: state.sliceDoc(range.from, range.to) };
+        return { note: { path, body: state.doc.toString(), created: 0, items: toSaved(state) }, selected: unsized(state.sliceDoc(range.from, range.to)) };
       },
       find() {
         // At once, or the first letters typed would go into the note.
@@ -271,7 +273,7 @@ export function Page(p: {
           EditorView.updateListener.of((u) => {
             const moved = itemsOf(u.startState) !== itemsOf(u.state);
             if (u.docChanged || moved) edited();
-            if (u.docChanged || moved || u.geometryChanged) redraw((n) => n + 1);
+            if (u.docChanged || moved || u.geometryChanged || u.startState.selection.main.empty !== u.state.selection.main.empty) redraw((n) => n + 1);
           }),
         ],
       }),
@@ -480,6 +482,13 @@ export function Page(p: {
             </button>
           ))}
         </span>
+        {tool === "type" && v && !v.state.selection.main.empty ? (
+          <span className="tools">
+            {([["smaller", "cmd+-", -1], ["bigger", "cmd++", 1]] as const).map(([word, keys, by]) => (
+              <button key={word} title={keys} onMouseDown={(e) => e.preventDefault()} onClick={() => resize(v, by)}>{word}</button>
+            ))}
+          </span>
+        ) : null}
         {finding ? (
           <span className="finding">
             <input

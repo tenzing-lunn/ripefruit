@@ -4,6 +4,7 @@ import markedKatex from "marked-katex-extension";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { TutorPart } from "../core/api.ts";
 import { nameOf, type Note } from "../core/note.ts";
+import { unsized } from "../core/sizes.ts";
 import { pictures } from "./picture.ts";
 
 type Turn = { who: "you" | "tutor"; text: string };
@@ -32,7 +33,7 @@ async function parts(note: Note): Promise<TutorPart[]> {
   const seen = await pictures(note);
   const text = [
     `<note name=${JSON.stringify(nameOf(note.path))}>`,
-    note.body.trim() || "(no typed text)",
+    unsized(note.body).trim() || "(no typed text)",
     boxes.length ? `\nWritten in circles and boxes on the page:\n${boxes.join("\n")}` : "",
     seen.length ? `\nThe picture${seen.length > 1 ? "s" : ""} after this note show${seen.length > 1 ? "" : "s"} the page, with drawings (pen in red) and photos.` : "",
     "</note>",
