@@ -4,6 +4,7 @@
   "version": "0.6.0",
   "description": "Notes you can type, link, draw on and talk about.",
   "author": "Tenzing Lunn",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "main": "dist/main.cjs",
